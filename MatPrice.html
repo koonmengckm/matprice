@@ -53,10 +53,20 @@
   tbody tr:hover{background:#f7f9fc}
   .badge{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11.5px;font-weight:700}
   .b-up{background:#fee2e2;color:var(--red)}.b-down{background:#dcfce7;color:var(--green)}.b-flat{background:#e2e8f0;color:var(--grey)}.b-base{background:#dbeafe;color:#1d4ed8}
-  .del{background:none;color:#94a3b8;padding:2px 8px;font-size:16px}.del:hover{color:var(--red)}
+  td.acts{white-space:nowrap}
+  .act{background:none;color:#64748b;padding:3px 8px;font-size:12.5px;font-weight:600}
+  .act:hover{color:var(--accent)}.act.delx:hover{color:var(--red)}.act.okb{color:var(--green)}
+  tr.edit td{background:#f5f8ff}
+  tr.edit input{padding:6px 8px;width:auto;max-width:170px}
+  .cattools{margin-top:12px;align-items:center}
+  .cattools span{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
   .empty{padding:50px 10px;text-align:center;color:var(--muted)}
   .tools{display:flex;gap:8px;flex-wrap:wrap}
   .tools button{padding:6px 12px;font-size:13px}
+  details.card summary{cursor:pointer;font-weight:600;color:var(--navy)}
+  details.card[open] summary{margin-bottom:16px}
+  .syncline{margin-top:6px;font-size:13px;color:var(--muted);min-height:18px}
+  .syncline.err{color:var(--red)}.syncline.ok{color:var(--green)}
   footer{text-align:center;color:var(--muted);font-size:12px;padding:0 0 28px}
   @media(max-width:600px){.card{padding:16px}canvas{height:320px}}
 </style>
@@ -89,11 +99,36 @@
     </div>
     <div class="hint" id="itemHint"></div>
     <div class="msg" id="formMsg" role="status"></div>
+    <div class="syncline" id="syncLine"></div>
     <div class="addrow">
       <input type="text" id="newItemName" placeholder="Add a new item to the selected category (e.g. under Others)">
       <button class="ghost" id="btnAddItem" type="button">+ Add item</button>
     </div>
+    <div class="tools cattools">
+      <span>Categories:</span>
+      <button class="ghost" id="btnCatAdd" type="button">+ Add category</button>
+      <button class="ghost" id="btnCatRen" type="button">Rename selected</button>
+      <button class="ghost" id="btnCatDel" type="button">Delete selected</button>
+    </div>
   </section>
+
+  <!-- DATABASE (SUPABASE) CONNECTION – hidden unless #setup is in the address or sign-in is needed -->
+  <details class="card" id="syncCard" hidden>
+    <summary>Database connection (Supabase)</summary>
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr))">
+      <div><label for="sbUrl">Project URL</label><input type="text" id="sbUrl" placeholder="https://xxxxxxxx.supabase.co" autocomplete="off"></div>
+      <div><label for="sbKey">Anon / publishable key</label><input type="text" id="sbKey" placeholder="eyJ… or sb_publishable_…" autocomplete="off"></div>
+      <div><label for="sbEmail">Email</label><input type="text" id="sbEmail" autocomplete="username"></div>
+      <div><label for="sbPw">Password</label><input type="password" id="sbPw" autocomplete="current-password"></div>
+    </div>
+    <div class="tools" style="margin-top:14px">
+      <button class="primary" id="btnSbConnect" type="button">Connect &amp; sign in</button>
+      <button class="ghost" id="btnSbPull" type="button">Reload from database</button>
+      <button class="ghost" id="btnSbPush" type="button">Upload this browser’s data</button>
+      <button class="ghost" id="btnSbOff" type="button">Sign out &amp; disconnect</button>
+    </div>
+    <div class="hint">The project URL, key and sign-in session are kept only in this browser, never in the code. Every save goes to the database and is also kept locally.</div>
+  </details>
 
   <!-- CHART -->
   <section class="card">
@@ -113,11 +148,12 @@
 </main>
 <footer>Data is stored in this browser only. Use “Export backup” to keep a copy.</footer>
 
+<script src="config.js"></script>
 <script>
 (function(){
 "use strict";
 
-/* ---------- Master data ---------- */
+/* ---------- Default categories (used only to start a new data set; afterwards data.categories rules) ---------- */
 var CATS = {
   "Meat": ["Boneless Chicken","Boneless Skinless Chicken","Pork Leg","Pork Fat","Mutton Leg","Beef Knuckle","Chicken Wings"],
   "Ingredient": ["Vegetable Oil","Sugar","Salt (25kg)","Mala Paste","BBQ Sauce"],
@@ -131,15 +167,162 @@ var KEY="mptData";
 /* ---------- Storage ---------- */
 var data = load();
 function load(){
-  try{
-    var d = JSON.parse(localStorage.getItem(KEY));
-    if(d && d.records) { d.customItems = d.customItems || {}; return d; }
-  }catch(e){}
-  return {customItems:{}, records:{}};
+  var d=null;
+  try{ d = JSON.parse(localStorage.getItem(KEY)); }catch(e){}
+  return normalize(d && d.records ? d : {});
+}
+// data = {categories:{name:[items in order]}, records:{"Cat|Item":{base,prices}}}.
+// Older saves/backups had fixed categories plus customItems: convert them.
+function normalize(d){
+  d.records=d.records||{};
+  if(!d.categories){
+    d.categories={};
+    Object.keys(CATS).forEach(function(c){ d.categories[c]=CATS[c].slice(); });
+    Object.keys(d.customItems||{}).forEach(function(c){
+      var l=d.categories[c]=d.categories[c]||[];
+      d.customItems[c].forEach(function(i){ if(l.indexOf(i)<0) l.push(i); });
+    });
+  }
+  delete d.customItems;
+  Object.keys(d.records).forEach(function(k){
+    var i=k.indexOf("|"), c=k.slice(0,i), it=k.slice(i+1), l=d.categories[c]=d.categories[c]||[];
+    if(l.indexOf(it)<0) l.push(it);
+  });
+  return d;
 }
 var saveFailed=false;
 function save(){ try{ localStorage.setItem(KEY, JSON.stringify(data)); saveFailed=false; }catch(e){ saveFailed=true; } }
 function done(msg){ if(saveFailed) showMsg(msg+" (Warning: browser storage unavailable – data will be lost on reload; use Export backup.)",true); else showMsg(msg); }
+
+/* ---------- Supabase sync (plain fetch to Auth + REST APIs; tables in supabase.sql) ---------- */
+function lsGet(k){ try{ return JSON.parse(localStorage.getItem(k)); }catch(e){ return null; } }
+function lsSet(k,v){ try{ if(v===null) localStorage.removeItem(k); else localStorage.setItem(k,JSON.stringify(v)); }catch(e){} }
+var cfg = window.MPT_CONFIG || {};   // optional config.js next to this page (git-ignored): url, key, email, password
+var sb = Object.assign({}, lsGet("mptSupabase")||{}, (cfg.url&&cfg.key)?{url:cfg.url.replace(/\/+$/,""),key:cfg.key,email:cfg.email}:{});
+function canAuto(){ return !!(cfg.email&&cfg.password); }        // {url, key, email}
+var session = lsGet("mptSession");          // {access_token, refresh_token, expires_at} or null
+function configured(){ return !!(sb.url && sb.key); }
+function syncOn(){ return configured() && !!session; }
+function setState(t,kind){ var s=$("syncLine"); s.textContent=t; s.className="syncline "+(kind||""); }
+function enc(v){ return encodeURIComponent(v); }
+
+function authReq(path,body){
+  return fetch(sb.url+"/auth/v1/"+path,{method:"POST",headers:{apikey:sb.key,"Content-Type":"application/json"},body:JSON.stringify(body)})
+    .then(function(r){ return r.json().then(function(j){
+      if(!r.ok) throw new Error(j.error_description||j.msg||j.message||"Sign-in failed");
+      return j;
+    }); });
+}
+function setSession(j){
+  session={access_token:j.access_token,refresh_token:j.refresh_token,expires_at:Math.floor(Date.now()/1000)+(j.expires_in||3600)};
+  lsSet("mptSession",session);
+}
+function signIn(email,pw){ return authReq("token?grant_type=password",{email:email,password:pw}).then(setSession); }
+var authBusy=null;   // one refresh/sign-in at a time, shared by parallel requests
+function ensureToken(){
+  if(session && session.expires_at-60>Date.now()/1000) return Promise.resolve();
+  if(authBusy) return authBusy;
+  var p=session ? authReq("token?grant_type=refresh_token",{refresh_token:session.refresh_token}).then(setSession) : Promise.reject();
+  authBusy=p.catch(function(){
+    session=null; lsSet("mptSession",null);
+    if(canAuto()) return signIn(cfg.email,cfg.password);      // automatic sign-in from config.js
+    showSetup();
+    throw new Error("Not signed in – open the connection panel (add #setup to the address) and sign in");
+  }).then(function(){ authBusy=null; },function(e){ authBusy=null; throw e; });
+  return authBusy;
+}
+function rest(method,path,body,prefer){
+  return ensureToken().then(function(){
+    var h={apikey:sb.key,Authorization:"Bearer "+session.access_token};
+    if(body!==undefined) h["Content-Type"]="application/json";
+    if(prefer) h.Prefer=prefer;
+    return fetch(sb.url+"/rest/v1/"+path,{method:method,headers:h,body:body===undefined?undefined:JSON.stringify(body)});
+  }).then(function(r){
+    return r.text().then(function(t){
+      var j=null; try{ j=t?JSON.parse(t):null; }catch(e){}
+      if(!r.ok) throw new Error((j&&(j.message||j.hint))||("Database error "+r.status));
+      return j;
+    });
+  });
+}
+function fetchAll(table){
+  var out=[];
+  function page(off){
+    return rest("GET",table+"?select=*&order=id&limit=1000&offset="+off).then(function(rows){
+      rows=rows||[]; out=out.concat(rows);
+      return rows.length===1000?page(off+1000):out;
+    });
+  }
+  return page(0);
+}
+function fail(e){
+  var m=e.message;
+  if(m==="Failed to fetch") m="cannot reach Supabase (check the project URL and your internet connection)";
+  else if(/row-level security/i.test(m)) m="the database refused the save (row-level security) – re-run supabase.sql in the SQL editor and sign in again";
+  else if(/foreign key/i.test(m)) m="that item or category is not in the database yet – use “Upload this browser’s data” in the connection panel (add #setup to the address)";
+  else if(/relation .* does not exist|Could not find the table/i.test(m)) m="tables not found – run supabase.sql in the Supabase SQL editor";
+  setState("Not synced: "+m+". Saved in this browser only.","err");
+}
+function ok(){ setState("Saved to database ✓","ok"); }
+
+function dbOp(a,p){
+  var MERGE="resolution=merge-duplicates,return=minimal", IGNORE="resolution=ignore-duplicates,return=minimal";
+  if(a==="setBase") return rest("POST","items?on_conflict=category,item",{category:p.cat,item:p.item,base_month:p.ym,base_price:p.price},MERGE);
+  if(a==="setPrice") return rest("POST","prices?on_conflict=category,item,month",{category:p.cat,item:p.item,month:p.ym,price:p.price},MERGE);
+  var ITEM="category=eq."+enc(p.cat)+"&item=eq."+enc(p.item);
+  if(a==="addItem") return rest("POST","items?on_conflict=category,item",{category:p.cat,item:p.item,custom:true},IGNORE);
+  if(a==="deletePrice") return rest("DELETE","prices?"+ITEM+"&month=eq."+enc(p.ym),undefined,"return=minimal");
+  if(a==="clearItem")      // remove an item's base price and all its prices, keep the item itself
+    return rest("PATCH","items?"+ITEM,{base_month:null,base_price:null},"return=minimal")
+      .then(function(){ return rest("DELETE","prices?"+ITEM,undefined,"return=minimal"); });
+  // Renaming/deleting a category cascades to its items and prices in the database (see supabase.sql).
+  if(a==="addCategory") return rest("POST","categories?on_conflict=name",{name:p.name,position:p.position},IGNORE);
+  if(a==="renameCategory") return rest("PATCH","categories?name=eq."+enc(p.from),{name:p.to},"return=minimal");
+  if(a==="deleteCategory") return rest("DELETE","categories?name=eq."+enc(p.name),undefined,"return=minimal");
+  if(a==="upsertAll"){   // merge everything in p.data into the database (never deletes)
+    var d=p.data, cats=[], items=[], prices=[];
+    Object.keys(d.categories).forEach(function(c,ci){
+      cats.push({name:c,position:ci+1});
+      d.categories[c].forEach(function(it){
+        var r=d.records[c+"|"+it];
+        items.push({category:c,item:it,base_month:r?r.base.ym:null,base_price:r?r.base.price:null});
+        if(r) (r.prices||[]).forEach(function(x){ prices.push({category:c,item:it,month:x.ym,price:x.price}); });
+      });
+    });
+    return Promise.resolve()
+      .then(function(){ if(cats.length) return rest("POST","categories?on_conflict=name",cats,MERGE); })
+      .then(function(){ if(items.length) return rest("POST","items?on_conflict=category,item",items,MERGE); })
+      .then(function(){ if(prices.length) return rest("POST","prices?on_conflict=category,item,month",prices,MERGE); });
+  }
+  return Promise.reject(new Error("Unknown action "+a));
+}
+// Writes run one after another so an item's base price always lands before its later prices.
+var chain=Promise.resolve();
+function push(action,payload){
+  if(!configured()) return;
+  setState("Saving…");
+  chain=chain.then(function(){ return dbOp(action,payload); }).then(ok,fail);
+}
+function pull(force){
+  if(!configured()) return;
+  setState("Loading from database…");
+  return Promise.all([fetchAll("categories"),fetchAll("items"),fetchAll("prices")]).then(function(res){
+    var cats={}, recs={};
+    res[0].slice().sort(function(a,b){ return (a.position-b.position)||(a.id-b.id); }).forEach(function(r){ cats[r.name]=[]; });
+    res[1].forEach(function(r){
+      var l=cats[r.category]=cats[r.category]||[];
+      if(l.indexOf(r.item)<0) l.push(r.item);
+      if(r.base_month && Number(r.base_price)>0) recs[r.category+"|"+r.item]={base:{ym:r.base_month,price:Number(r.base_price)},prices:[]};
+    });
+    res[2].forEach(function(r){ var rec=recs[r.category+"|"+r.item]; if(rec) rec.prices.push({ym:r.month,price:Number(r.price)}); });
+    if(!force && !Object.keys(recs).length && Object.keys(data.records).length){
+      setState("The database is empty. Open the connection panel (add #setup to the address) and choose “Upload this browser’s data”.","err"); return;
+    }
+    data={categories:cats,records:recs}; save();
+    editing=null; refreshCats();
+    setState("Loaded from database ✓","ok");
+  }).catch(fail);
+}
 
 /* ---------- Helpers ---------- */
 function $(id){ return document.getElementById(id); }
@@ -149,7 +332,7 @@ function money(n){ return Number(n).toLocaleString(undefined,{minimumFractionDig
 function pct(n){ return (n>0?"+":"")+n.toFixed(1)+"%"; }
 function cls(d){ return d>0?"up":d<0?"down":"flat"; }
 function color(d){ return d>0?RED:d<0?GREEN:GREY; }
-function itemsOf(cat){ return (CATS[cat]||[]).concat(data.customItems[cat]||[]); }
+function itemsOf(cat){ return data.categories[cat]||[]; }
 function rkey(cat,item){ return cat+"|"+item; }
 function showMsg(t,err){ var m=$("formMsg"); m.textContent=t; m.className="msg "+(err?"err":"ok"); }
 function fill(sel, opts, keep){
@@ -192,35 +375,115 @@ function onSave(){
   if(!item) return showMsg("Please select an item.",true);
   if(!(price>0)) return showMsg("Enter a price greater than 0.",true);
   if(!/^\d{4}-\d{2}$/.test(ym)) return showMsg("Select the month and year.",true);
-  var k=rkey(cat,item), rec=data.records[k];
+  var rec=data.records[rkey(cat,item)], err;
   if(mode==="base"){
-    if(rec){
-      var early=rec.prices.some(function(p){return p.ym<ym;});
-      if(early) return showMsg("Base month cannot be later than existing price entries.",true);
-      rec.base={ym:ym,price:price};
-    } else data.records[k]={base:{ym:ym,price:price},prices:[]};
-    save(); done("Base price saved for "+item+".");
+    err=checkBase(rec,ym); if(err) return showMsg(err,true);
+    if(rec && !confirm(item+" already has a base price of "+money(rec.base.price)+" ("+fmtYM(rec.base.ym)+").\n\nOverride it with "+money(price)+" ("+fmtYM(ym)+")?"))
+      return showMsg("Not saved – the existing base price was kept.");
+    applyBase(cat,item,ym,price);
+    done("Base price saved for "+item+".");
   } else {
     if(!rec) return showMsg("Set a base price for "+item+" first.",true);
-    if(ym<rec.base.ym) return showMsg("Effective date cannot be before the base month ("+fmtYM(rec.base.ym)+").",true);
-    if(ym===rec.base.ym) return showMsg("That month is the base month. Use “Base price” to change it.",true);
-    var ex=rec.prices.filter(function(p){return p.ym===ym;})[0];
-    if(ex) ex.price=price; else rec.prices.push({ym:ym,price:price});
-    save(); done("Price saved for "+item+" – "+fmtYM(ym)+".");
+    err=checkPrice(rec,ym); if(err) return showMsg(err,true);
+    var ex=findPrice(rec,ym);
+    if(ex && !confirm(item+" already has a price of "+money(ex.price)+" for "+fmtYM(ym)+".\n\nOverride it with "+money(price)+"?"))
+      return showMsg("Not saved – the existing price was kept.");
+    applyPrice(cat,item,ym,price,null);
+    done("Price saved for "+item+" – "+fmtYM(ym)+".");
   }
   $("inPrice").value="";
   updateHint();
   // show the saved item in the chart
-  $("fCat").value=cat; populateChartItems(); $("fItem").value=item; render();
+  editing=null; $("fCat").value=cat; populateChartItems(); $("fItem").value=item; render();
 }
+
+/* ---------- Price rules (shared by the entry form and the table's Edit) ---------- */
+function findPrice(rec,ym){ return rec.prices.filter(function(p){ return p.ym===ym; })[0]; }
+function checkBase(rec,ym){
+  if(!rec) return "";
+  var first=rec.prices.map(function(p){return p.ym;}).sort()[0];
+  return (first && first<=ym) ? "The base month must be before the first later price ("+fmtYM(first)+")." : "";
+}
+function checkPrice(rec,ym){
+  if(ym<rec.base.ym) return "The effective date cannot be before the base month ("+fmtYM(rec.base.ym)+").";
+  if(ym===rec.base.ym) return "That month is the base month – change the base price instead.";
+  return "";
+}
+function applyBase(cat,item,ym,price){
+  var k=rkey(cat,item);
+  if(data.records[k]) data.records[k].base={ym:ym,price:price}; else data.records[k]={base:{ym:ym,price:price},prices:[]};
+  save(); push("setBase",{cat:cat,item:item,ym:ym,price:price});
+}
+function applyPrice(cat,item,ym,price,oldYm){   // oldYm: the month being edited, when the month itself changes
+  var rec=data.records[rkey(cat,item)];
+  if(oldYm && oldYm!==ym){
+    rec.prices=rec.prices.filter(function(p){ return p.ym!==oldYm; });
+    push("deletePrice",{cat:cat,item:item,ym:oldYm});
+  }
+  var ex=findPrice(rec,ym);
+  if(ex) ex.price=price; else rec.prices.push({ym:ym,price:price});
+  save(); push("setPrice",{cat:cat,item:item,ym:ym,price:price});
+}
+
 function onAddItem(){
   var cat=$("inCat").value, name=$("newItemName").value.trim();
+  if(!cat) return showMsg("Add a category first.",true);
   if(!name) return showMsg("Type an item name to add.",true);
-  if(itemsOf(cat).some(function(i){return i.toLowerCase()===name.toLowerCase();})) return showMsg("That item already exists in "+cat+".",true);
-  (data.customItems[cat]=data.customItems[cat]||[]).push(name);
-  save(); $("newItemName").value="";
+  if(name.indexOf("|")>=0) return showMsg("Item names cannot contain “|”.",true);
+  var same=itemsOf(cat).filter(function(i){return i.toLowerCase()===name.toLowerCase();})[0];
+  if(same){ $("inItem").value=same; updateHint(); return showMsg("“"+same+"” already exists in "+cat+" – it is now selected, so you can add or update its prices.",true); }
+  data.categories[cat].push(name);
+  save(); push("addItem",{cat:cat,item:name}); $("newItemName").value="";
   populateInputItems(); $("inItem").value=name; updateHint();
   populateChartItems(); done("Added “"+name+"” to "+cat+".");
+}
+
+/* ---------- Categories: add / rename / delete ---------- */
+function catNames(){ return Object.keys(data.categories); }
+function refreshCats(select){
+  var opts=catNames().map(function(c){ return {v:c,t:c}; });
+  fill($("inCat"),opts,true); fill($("fCat"),opts,true);
+  if(select){ $("inCat").value=select; $("fCat").value=select; }
+  populateInputItems(); populateChartItems(); render();
+}
+function askCatName(title,start,except){
+  var name=prompt(title,start||"");
+  if(name===null) return null;
+  name=name.trim();
+  if(!name){ showMsg("A category name cannot be empty.",true); return null; }
+  if(name.indexOf("|")>=0){ showMsg("Category names cannot contain “|”.",true); return null; }
+  var clash=catNames().filter(function(c){ return c!==except && c.toLowerCase()===name.toLowerCase(); })[0];
+  if(clash){ showMsg("A category called “"+clash+"” already exists.",true); return null; }
+  return name;
+}
+function onAddCategory(){
+  var name=askCatName("New category name:");
+  if(!name) return;
+  data.categories[name]=[];
+  save(); push("addCategory",{name:name,position:catNames().length});
+  refreshCats(name); done("Added category “"+name+"”. Now add its items below.");
+}
+function onRenameCategory(){
+  var from=$("inCat").value; if(!from) return;
+  var to=askCatName("Rename category “"+from+"” to:",from,from);
+  if(!to || to===from) return;
+  var cats={};
+  catNames().forEach(function(c){ cats[c===from?to:c]=data.categories[c]; });   // keeps the order
+  Object.keys(data.records).forEach(function(k){
+    if(k.indexOf(from+"|")===0){ data.records[to+k.slice(from.length)]=data.records[k]; delete data.records[k]; }
+  });
+  data.categories=cats;
+  save(); push("renameCategory",{from:from,to:to});
+  editing=null; refreshCats(to); done("Renamed “"+from+"” to “"+to+"”.");
+}
+function onDeleteCategory(){
+  var name=$("inCat").value; if(!name) return;
+  var items=itemsOf(name), priced=items.filter(function(i){ return data.records[rkey(name,i)]; }).length;
+  if(!confirm("Delete category “"+name+"”?\n\nThis also deletes its "+items.length+" item(s)"+(priced?" and the price history of "+priced+" of them":"")+". It cannot be undone.")) return;
+  items.forEach(function(i){ delete data.records[rkey(name,i)]; });
+  delete data.categories[name];
+  save(); push("deleteCategory",{name:name});
+  editing=null; refreshCats(); done("Deleted category “"+name+"”.");
 }
 
 /* ---------- Chart filters ---------- */
@@ -435,10 +698,18 @@ function renderTable(S){
     var x=s[0], b=x.base.price;
     h='<table><thead><tr><th>Month / Year</th><th class="n">Price</th><th class="n">Change vs base</th><th class="n">% change</th><th></th></tr></thead><tbody>';
     x.pts.forEach(function(p){
-      var d=p.price-b, pc=d/b*100;
+      var d=p.price-b, pc=d/b*100, key=p.isBase?"base":p.ym;
+      if(editing===rkey(S.cat,x.name)+"|"+key){
+        h+='<tr class="edit"><td><input type="month" class="eYm" value="'+p.ym+'"></td>'+
+          '<td class="n"><input type="number" class="ePrice" min="0" step="0.01" value="'+p.price+'"></td>'+
+          '<td colspan="2" class="n" style="color:var(--muted);font-size:12px">'+(p.isBase?'Editing base price':'Editing price')+'</td>'+
+          '<td class="n acts"><button class="act okb" data-act="save" data-ym="'+key+'">Save</button><button class="act" data-act="cancel" data-ym="'+key+'">Cancel</button></td></tr>';
+        return;
+      }
       h+='<tr><td>'+fmtYM(p.ym)+(p.isBase?' <span class="badge b-base">Base</span>':'')+'</td><td class="n">'+money(p.price)+'</td>'+
         '<td class="n '+cls(d)+'">'+(d>0?"+":"")+money(d)+'</td><td class="n '+cls(d)+'"><b>'+(p.isBase?"–":pct(pc))+'</b></td>'+
-        '<td class="n">'+(p.isBase?'':'<button class="del" title="Delete this entry" data-ym="'+p.ym+'">&times;</button>')+'</td></tr>';
+        '<td class="n acts"><button class="act" data-act="edit" data-ym="'+key+'" title="Edit this '+(p.isBase?'base price':'price')+'">Edit</button>'+
+        '<button class="act delx" data-act="del" data-ym="'+key+'" title="Delete this '+(p.isBase?'base price':'price')+'">Delete</button></td></tr>';
     });
     h+='</tbody></table>';
   } else {
@@ -453,12 +724,49 @@ function renderTable(S){
   }
   box.innerHTML=h;
 }
+// Table actions: Edit / Delete a price or the base price, Save / Cancel an edit.
+var editing=null;   // "Cat|Item|base" or "Cat|Item|YYYY-MM" while a row is being edited
 $("tableBox").addEventListener("click",function(e){
-  var b=e.target.closest(".del"); if(!b) return;
-  var cat=$("fCat").value, item=$("fItem").value, rec=data.records[rkey(cat,item)];
-  if(!rec||!confirm("Delete the "+fmtYM(b.dataset.ym)+" price for "+item+"?")) return;
-  rec.prices=rec.prices.filter(function(p){return p.ym!==b.dataset.ym;});
-  save(); render(); updateHint();
+  var b=e.target.closest("button[data-act]"); if(!b) return;
+  var cat=$("fCat").value, item=$("fItem").value, k=rkey(cat,item), rec=data.records[k];
+  var act=b.dataset.act, key=b.dataset.ym;
+  if(!rec) return;
+  if(act==="edit"){
+    editing=k+"|"+key; render();
+    var inp=$("tableBox").querySelector(".ePrice"); if(inp){ inp.focus(); inp.select(); }
+  } else if(act==="cancel"){
+    editing=null; render();
+  } else if(act==="del"){
+    if(key==="base"){
+      if(!confirm("Delete the base price of "+item+"?\n\nThis also deletes its "+rec.prices.length+" later price(s), so the item has no price history. It cannot be undone.")) return;
+      delete data.records[k]; save(); push("clearItem",{cat:cat,item:item});
+      showMsg("Deleted the base price and price history of "+item+".");
+    } else {
+      if(!confirm("Delete the "+fmtYM(key)+" price ("+money(findPrice(rec,key).price)+") for "+item+"?")) return;
+      rec.prices=rec.prices.filter(function(p){ return p.ym!==key; }); save(); push("deletePrice",{cat:cat,item:item,ym:key});
+      showMsg("Deleted the "+fmtYM(key)+" price for "+item+".");
+    }
+    editing=null; render(); updateHint();
+  } else if(act==="save"){
+    var row=b.closest("tr"), ym=row.querySelector(".eYm").value, price=parseFloat(row.querySelector(".ePrice").value), err;
+    if(!(price>0)) return alert("Enter a price greater than 0.");
+    if(!/^\d{4}-\d{2}$/.test(ym)) return alert("Select the month and year.");
+    if(key==="base"){
+      err=checkBase(rec,ym); if(err) return alert(err);
+      applyBase(cat,item,ym,price);
+    } else {
+      err=checkPrice(rec,ym); if(err) return alert(err);
+      var ex=(ym!==key)&&findPrice(rec,ym);
+      if(ex && !confirm(item+" already has a price of "+money(ex.price)+" for "+fmtYM(ym)+".\n\nOverride it with "+money(price)+"?")) return;
+      applyPrice(cat,item,ym,price,key);
+    }
+    editing=null; render(); updateHint(); showMsg("Updated "+item+".");
+  }
+});
+$("tableBox").addEventListener("keydown",function(e){
+  var row=e.target.closest("tr.edit"); if(!row) return;
+  if(e.key==="Enter") row.querySelector('[data-act="save"]').click();
+  else if(e.key==="Escape") row.querySelector('[data-act="cancel"]').click();
 });
 
 /* ---------- Tooltip ---------- */
@@ -494,20 +802,21 @@ $("fileImport").addEventListener("change",function(e){
       var d=JSON.parse(rd.result);
       if(!d||typeof d.records!=="object") throw new Error("bad");
       if(!confirm("Replace the current data with the contents of this backup?")) return;
-      d.customItems=d.customItems||{}; data=d; save();
-      populateInputItems(); populateChartItems(); render(); showMsg("Backup imported.");
+      data=normalize(d); save(); push("upsertAll",{data:data});
+      editing=null; refreshCats(); showMsg("Backup imported.");
     }catch(err){ showMsg("That file is not a valid backup.",true); }
   };
   rd.readAsText(f); e.target.value="";
 });
 
 /* ---------- Init ---------- */
-var catOpts=Object.keys(CATS).map(function(c){return {v:c,t:c};});
-fill($("inCat"),catOpts); fill($("fCat"),catOpts);
 $("inCat").addEventListener("change",populateInputItems);
 $("inItem").addEventListener("change",updateHint);
-$("fCat").addEventListener("change",function(){ populateChartItems(); render(); });
-$("fItem").addEventListener("change",render);
+$("fCat").addEventListener("change",function(){ editing=null; populateChartItems(); render(); });
+$("fItem").addEventListener("change",function(){ editing=null; render(); });
+$("btnCatAdd").addEventListener("click",onAddCategory);
+$("btnCatRen").addEventListener("click",onRenameCategory);
+$("btnCatDel").addEventListener("click",onDeleteCategory);
 $("modeBase").addEventListener("click",function(){ setMode("base"); });
 $("modeNew").addEventListener("click",function(){ setMode("new"); });
 $("btnSave").addEventListener("click",onSave);
@@ -515,8 +824,49 @@ $("btnAddItem").addEventListener("click",onAddItem);
 $("newItemName").addEventListener("keydown",function(e){ if(e.key==="Enter") onAddItem(); });
 $("inPrice").addEventListener("keydown",function(e){ if(e.key==="Enter") onSave(); });
 var d0=new Date(); $("inMonth").value=d0.getFullYear()+"-"+("0"+(d0.getMonth()+1)).slice(-2);
-populateInputItems(); populateChartItems(); render();
+refreshCats();
 window.addEventListener("resize",render);
+
+/* ---------- Database connection panel ---------- */
+// Hidden unless #setup is in the address, or the app is configured but needs a sign-in.
+function showSetup(){
+  var c=$("syncCard"), show=(location.hash==="#setup")||(configured()&&!session&&!canAuto());
+  c.hidden=!show; if(show) c.open=true;
+}
+function applyFields(){
+  var u=$("sbUrl").value.trim().replace(/\/+$/,""), k=$("sbKey").value.trim();
+  if(!/^https:\/\/.+/.test(u)||!k){ setState("Enter the Supabase project URL (https://…supabase.co) and the anon key.","err"); return false; }
+  if(u!==sb.url||k!==sb.key){ session=null; lsSet("mptSession",null); }
+  sb={url:u,key:k,email:$("sbEmail").value.trim()}; lsSet("mptSupabase",sb); return true;
+}
+function connect(){
+  if(!applyFields()) return;
+  var email=$("sbEmail").value.trim(), pw=$("sbPw").value;
+  if(!email||!pw) return setState("Enter your email and password.","err");
+  setState("Signing in…");
+  signIn(email,pw).then(function(){ $("sbPw").value=""; showSetup(); return pull(false); })
+    .catch(function(e){ setState("Sign-in failed: "+(e.message==="Failed to fetch"?"cannot reach Supabase (check the project URL)":e.message),"err"); });
+}
+$("btnSbConnect").addEventListener("click",connect);
+$("sbPw").addEventListener("keydown",function(e){ if(e.key==="Enter") connect(); });
+$("btnSbPull").addEventListener("click",function(){
+  if(!configured()) return setState("Connect to the database first.","err");
+  if(confirm("Replace the data in this browser with the contents of the database?")) pull(true);
+});
+$("btnSbPush").addEventListener("click",function(){
+  if(!configured()) return setState("Connect to the database first.","err");
+  if(confirm("Add/update the database with this browser’s data? (Nothing in the database is deleted.)")) push("upsertAll",{data:data});
+});
+$("btnSbOff").addEventListener("click",function(){
+  sb={}; session=null; lsSet("mptSupabase",null); lsSet("mptSession",null);
+  ["sbUrl","sbKey","sbEmail","sbPw"].forEach(function(id){ $(id).value=""; });
+  showSetup(); setState("Disconnected. Data stays in this browser only.");
+});
+$("sbUrl").value=sb.url||""; $("sbKey").value=sb.key||""; $("sbEmail").value=sb.email||"";
+window.addEventListener("hashchange",showSetup); showSetup();
+if(configured() && (session||canAuto())) pull(false);   // connects (and signs in from config.js if needed) on launch
+else if(configured()) setState("Please sign in to save to the database.","err");
+else setState("Not connected to a database – data is kept in this browser only.");
 })();
 </script>
 </body>
