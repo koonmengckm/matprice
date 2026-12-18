@@ -1,6 +1,18 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<script>
+// On a web server this page needs a sign-in from the home page (index.html). Opened as a file, it does not.
+(function(){
+  if(!/^https?:$/.test(location.protocol)) return;
+  function check(){
+    var s=null; try{ s=JSON.parse(localStorage.getItem("mptSession")); }catch(e){}
+    if(!s) location.replace("index.html");
+  }
+  check();
+  window.addEventListener("pageshow",check);
+})();
+</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Material Price Tracker and Trending Chart</title>
@@ -13,6 +25,10 @@
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif}
   header{background:linear-gradient(135deg,var(--navy),var(--navy2));color:#fff;text-align:center;padding:28px 16px 30px;box-shadow:0 2px 10px rgba(15,42,71,.25)}
+  .account{margin-top:14px;display:flex;gap:14px;justify-content:center;align-items:center}
+  .account[hidden]{display:none}
+  .account a{color:#fff;font-size:13px}
+  .account button{background:rgba(255,255,255,.14);color:#fff;padding:6px 14px;font-size:13px}
   header h1{margin:0;font-size:clamp(22px,4vw,34px);font-weight:600;letter-spacing:.4px}
   main{max-width:1100px;margin:24px auto;padding:0 16px;display:grid;gap:22px}
   .card{background:var(--card);border-radius:14px;box-shadow:0 1px 3px rgba(15,42,71,.08),0 8px 24px rgba(15,42,71,.06);padding:22px}
@@ -74,6 +90,10 @@
 <body>
 <header>
   <h1>Material Price Tracker and Trending Chart</h1>
+  <div class="account" id="account" hidden>
+    <a href="index.html">Home</a>
+    <button type="button" id="btnSignOut">Sign out</button>
+  </div>
 </header>
 
 <main>
@@ -197,7 +217,10 @@ function done(msg){ if(saveFailed) showMsg(msg+" (Warning: browser storage unava
 /* ---------- Supabase sync (plain fetch to Auth + REST APIs; tables in supabase.sql) ---------- */
 function lsGet(k){ try{ return JSON.parse(localStorage.getItem(k)); }catch(e){ return null; } }
 function lsSet(k,v){ try{ if(v===null) localStorage.removeItem(k); else localStorage.setItem(k,JSON.stringify(v)); }catch(e){} }
-var cfg = window.MPT_CONFIG || {};   // optional config.js next to this page (git-ignored): url, key, email, password
+// HOSTED = served by a web server: sign-in comes from the home page and these public settings are used.
+var HOSTED = /^https?:$/.test(location.protocol);
+var SB_URL="https://xvfdfhsljqcnafhrawqq.supabase.co", SB_KEY="sb_publishable_cCSvOWOUaZOsx2u2xqeung_nppuESOL";
+var cfg = HOSTED ? {url:SB_URL,key:SB_KEY} : (window.MPT_CONFIG || {});   // file:// use: optional git-ignored config.js
 var sb = Object.assign({}, lsGet("mptSupabase")||{}, (cfg.url&&cfg.key)?{url:cfg.url.replace(/\/+$/,""),key:cfg.key,email:cfg.email}:{});
 function canAuto(){ return !!(cfg.email&&cfg.password); }        // {url, key, email}
 var session = lsGet("mptSession");          // {access_token, refresh_token, expires_at} or null
@@ -209,24 +232,27 @@ function enc(v){ return encodeURIComponent(v); }
 function authReq(path,body){
   return fetch(sb.url+"/auth/v1/"+path,{method:"POST",headers:{apikey:sb.key,"Content-Type":"application/json"},body:JSON.stringify(body)})
     .then(function(r){ return r.json().then(function(j){
-      if(!r.ok) throw new Error(j.error_description||j.msg||j.message||"Sign-in failed");
+      if(!r.ok){ var err=new Error(j.error_description||j.msg||j.message||"Sign-in failed"); err.status=r.status; throw err; }
       return j;
     }); });
 }
 function setSession(j){
-  session={access_token:j.access_token,refresh_token:j.refresh_token,expires_at:Math.floor(Date.now()/1000)+(j.expires_in||3600)};
+  session={access_token:j.access_token,refresh_token:j.refresh_token,expires_at:Math.floor(Date.now()/1000)+(j.expires_in||3600),email:j.user&&j.user.email};
   lsSet("mptSession",session);
 }
 function signIn(email,pw){ return authReq("token?grant_type=password",{email:email,password:pw}).then(setSession); }
 var authBusy=null;   // one refresh/sign-in at a time, shared by parallel requests
 function ensureToken(){
+  if(HOSTED) session=lsGet("mptSession");   // the home page or another tab may have renewed or ended it
   if(session && session.expires_at-60>Date.now()/1000) return Promise.resolve();
   if(authBusy) return authBusy;
   var p=session ? authReq("token?grant_type=refresh_token",{refresh_token:session.refresh_token}).then(setSession) : Promise.reject();
-  authBusy=p.catch(function(){
+  authBusy=p.catch(function(e){
+    // Only a rejected login ends the session; a network or server hiccup must not sign the user out.
+    if(session && !(e&&e.status>=400&&e.status<500&&e.status!==429)) throw e;
     session=null; lsSet("mptSession",null);
     if(canAuto()) return signIn(cfg.email,cfg.password);      // automatic sign-in from config.js
-    showSetup();
+    if(HOSTED) location.replace("index.html"); else showSetup();
     throw new Error("Not signed in – open the connection panel (add #setup to the address) and sign in");
   }).then(function(){ authBusy=null; },function(e){ authBusy=null; throw e; });
   return authBusy;
@@ -255,7 +281,9 @@ function fetchAll(table){
   }
   return page(0);
 }
+var syncFailed=false;   // something was not saved to the database
 function fail(e){
+  syncFailed=true;
   var m=e.message;
   if(m==="Failed to fetch") m="cannot reach Supabase (check the project URL and your internet connection)";
   else if(/row-level security/i.test(m)) m="the database refused the save (row-level security) – re-run supabase.sql in the SQL editor and sign in again";
@@ -318,7 +346,7 @@ function pull(force){
     if(!force && !Object.keys(recs).length && Object.keys(data.records).length){
       setState("The database is empty. Open the connection panel (add #setup to the address) and choose “Upload this browser’s data”.","err"); return;
     }
-    data={categories:cats,records:recs}; save();
+    data={categories:cats,records:recs}; save(); syncFailed=false;
     editing=null; refreshCats();
     setState("Loaded from database ✓","ok");
   }).catch(fail);
@@ -830,6 +858,7 @@ window.addEventListener("resize",render);
 /* ---------- Database connection panel ---------- */
 // Hidden unless #setup is in the address, or the app is configured but needs a sign-in.
 function showSetup(){
+  if(HOSTED) return;   // the hosted site signs in on the home page
   var c=$("syncCard"), show=(location.hash==="#setup")||(configured()&&!session&&!canAuto());
   c.hidden=!show; if(show) c.open=true;
 }
@@ -864,6 +893,18 @@ $("btnSbOff").addEventListener("click",function(){
 });
 $("sbUrl").value=sb.url||""; $("sbKey").value=sb.key||""; $("sbEmail").value=sb.email||"";
 window.addEventListener("hashchange",showSetup); showSetup();
+if(HOSTED){
+  $("account").hidden=false;
+  $("btnSignOut").addEventListener("click",function(){
+    chain.then(function(){           // let pending saves finish first
+      if(syncFailed && !confirm("Some changes may not have been saved to the database. Sign out anyway?")) return;
+      var t=session&&session.access_token;
+      var p=t?fetch(sb.url+"/auth/v1/logout?scope=local",{method:"POST",headers:{apikey:sb.key,Authorization:"Bearer "+t}}).catch(function(){}):Promise.resolve();
+      p.then(function(){ lsSet("mptSession",null); lsSet(KEY,null); location.replace("index.html"); });
+    });
+  });
+  window.addEventListener("storage",function(e){ if(e.key==="mptSession" && !e.newValue) location.replace("index.html"); });
+}
 if(configured() && (session||canAuto())) pull(false);   // connects (and signs in from config.js if needed) on launch
 else if(configured()) setState("Please sign in to save to the database.","err");
 else setState("Not connected to a database – data is kept in this browser only.");
