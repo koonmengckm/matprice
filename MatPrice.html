@@ -47,7 +47,7 @@
   .hint{margin-top:12px;font-size:13px;color:var(--muted);min-height:20px}
   .msg{margin-top:8px;font-size:13px;font-weight:600;min-height:18px}
   .msg.err{color:var(--red)}.msg.ok{color:var(--green)}
-  .addrow{display:flex;gap:8px;margin-top:14px;max-width:420px}
+  .addrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;max-width:600px}
   .addrow input{flex:1}
   .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:18px}
   .kpi{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fafbfd}
@@ -123,6 +123,7 @@
     <div class="addrow">
       <input type="text" id="newItemName" placeholder="Add a new item to the selected category (e.g. under Others)">
       <button class="ghost" id="btnAddItem" type="button">+ Add item</button>
+      <button class="ghost" id="btnDelItem" type="button">Delete selected item</button>
     </div>
     <div class="tools cattools">
       <span>Categories:</span>
@@ -299,6 +300,7 @@ function dbOp(a,p){
   if(a==="setPrice") return rest("POST","prices?on_conflict=category,item,month",{category:p.cat,item:p.item,month:p.ym,price:p.price},MERGE);
   var ITEM="category=eq."+enc(p.cat)+"&item=eq."+enc(p.item);
   if(a==="addItem") return rest("POST","items?on_conflict=category,item",{category:p.cat,item:p.item,custom:true},IGNORE);
+  if(a==="deleteItem") return rest("DELETE","items?"+ITEM,undefined,"return=minimal");   // its prices cascade
   if(a==="deletePrice") return rest("DELETE","prices?"+ITEM+"&month=eq."+enc(p.ym),undefined,"return=minimal");
   if(a==="clearItem")      // remove an item's base price and all its prices, keep the item itself
     return rest("PATCH","items?"+ITEM,{base_month:null,base_price:null},"return=minimal")
@@ -464,6 +466,17 @@ function onAddItem(){
   save(); push("addItem",{cat:cat,item:name}); $("newItemName").value="";
   populateInputItems(); $("inItem").value=name; updateHint();
   populateChartItems(); done("Added “"+name+"” to "+cat+".");
+}
+
+function onDeleteItem(){
+  var cat=$("inCat").value, item=$("inItem").value;
+  if(!item) return showMsg("Select the item to delete.",true);
+  var rec=data.records[rkey(cat,item)];
+  if(!confirm("Delete the item “"+item+"” from "+cat+"?"+(rec?"\n\nThis also deletes its base price and "+rec.prices.length+" later price(s).":"")+"\n\nIt cannot be undone.")) return;
+  data.categories[cat]=itemsOf(cat).filter(function(i){ return i!==item; });
+  delete data.records[rkey(cat,item)];
+  save(); push("deleteItem",{cat:cat,item:item});
+  editing=null; populateInputItems(); populateChartItems(); render(); done("Deleted “"+item+"” from "+cat+".");
 }
 
 /* ---------- Categories: add / rename / delete ---------- */
@@ -849,6 +862,7 @@ $("modeBase").addEventListener("click",function(){ setMode("base"); });
 $("modeNew").addEventListener("click",function(){ setMode("new"); });
 $("btnSave").addEventListener("click",onSave);
 $("btnAddItem").addEventListener("click",onAddItem);
+$("btnDelItem").addEventListener("click",onDeleteItem);
 $("newItemName").addEventListener("keydown",function(e){ if(e.key==="Enter") onAddItem(); });
 $("inPrice").addEventListener("keydown",function(e){ if(e.key==="Enter") onSave(); });
 var d0=new Date(); $("inMonth").value=d0.getFullYear()+"-"+("0"+(d0.getMonth()+1)).slice(-2);
